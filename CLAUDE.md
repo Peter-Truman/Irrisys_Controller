@@ -46,6 +46,7 @@ Communication: Main -> Display via serial (19200 baud, 8N1)
 | 2026-08-21 | Main    | Ver 3 Rev 2 | Versioning scheme -> `Ver N Rev N`; LCD cleared at top of `main()`; splash is "Irrisys PumpGuard" / version on lines 2-3; Pressure defaults corrected (20mA=362, SHPBP=1s, Rly SLPBP=Pulse); factory defaults now derived from `sensor_type_defaults[]` |
 | 2026-08-21 | Main    | Ver 3 Rev 4 | Main screen: input line flashes while a bypass timer counts, stopping when the value is OK |
 | 2026-08-21 | Main    | Ver 3 Rev 5 | Main screen: disabled inputs show "Not Used" |
+| 2026-09-14 | Main    | (docs/build) | **Coding Rules P1-P10 and Engineering Standards P11-P17 added; build scripts gain warning flags.** NASA/JPL *Power of Ten* adapted to this target - two rules changed on their merits (runtime assertions do not fit at 93.8% flash, and halting is the wrong failure mode for a pump protector; long-function and nesting limits apply to new code, not as a retrofit) and three added that bare metal needs and the original list omits (no recursion, no dynamic allocation, atomic access to ISR-shared data). Standards section measures the product against **IEC 60730-1 Annex H Class B**, MISRA C:2012 and NAMUR NE43. `-Wall -Wextra -Wconversion -Wshadow -Wundef` added to all three build scripts; **24 warnings outstanding, so `-Werror` is not in yet**. Documented build command was broken - it still listed `src\pca9535.c`, removed with the PCA9535 in Rev 74. **Build size figure was stale: the real number is 93.8% program / 70.8% data, not Rev 63's 89.9%.** No firmware change, so no version bump. |
 | 2026-09-03 | Main    | **PG-Ver_B-1.1.3** | **Clock Enable moved to where it is used, plus the versioning scheme.** `clock_enabled` already existed but only in SETUP > Clock, two menus from where Run Time is entered - a farmer who set 1 hour had no way to turn the timer off from the menu he was in, and setting the time to 0 means something else. `Enable` is now the first item of OPTIONS > Clock. Three follow-on faults, all from menu 5 never having had an option field before: the HH:MM editor drew at a hardcoded LCD row (two flashing `Run Time` lines once Enable sat above it - the row now follows the cursor and the label comes from the template); the option-confirm branch listed menus 1 and 3 only, so Enable never wrote its byte; and OPTIONS hid the Clock item when disabled, making it a **one-way door**. Also: dead count-up branch removed (`run_timer_secs++` fed nothing - the display is gated on `clock_enabled`), and two **clamp-after-narrow** bugs fixed where a uint16 was assigned to a uint8 before its range check, so the clamp inspected the already-truncated value |
 | 2026-09-02 | Main    | Ver 3 Rev 90-93 | **A bypass timer is a delay, never an off switch.** The fault test was gated on "setpoint non-zero OR either timer non-zero", giving `0` a second, hidden meaning: an operator setting both timers of a direction to 0 - reasonable if he wants an instant trip - silently DISABLED that direction wherever the setpoint was also 0. Both directions are now always evaluated (Rev 91). Also fixed the **attribution**: a zero primary skipped straight to BP_NORMAL, so a fault already present at pump start was reported as SECONDARY, i.e. as a running excursion. Every direction now starts in BP_PRIMARY - a zero primary is a zero-length window, not the absence of one - so a startup fault reports `PHPBP` (Rev 92). Verified on hardware both ways. Defaults revised: Pressure high pair **0/0** (over-pressure has no reason to be tolerated; a user who wants to ride out a spike changes it deliberately), Temperature SHTBP 30, Flow Meter high SP **85** with PHFBP 10 / SHFBP 2, Flow Switch 10/5, Other 4-20 high SP 85 with every timer 1. The 85s are **forcing functions**, not trip points: with no idea what meter is fitted, a default that provokes a stop makes the installer confront the setting rather than leave an input silently unmonitored |
 | 2026-09-02 | Main    | Ver 3 Rev 88-89 | **Fault Log in UTILITY.** Same record as the boot dump, on the screen - which covers the common case that the display still works and someone on the phone needs to read out what the box has been through. One entry per line, scrolled with the encoder, clamped at both ends: `Boots`, `Brown Out`, `Int Error`, `RTC Fail`, `Low Volts`, `Loop In1/2/3`, then each recorded stop code oldest-first and numbered. **Viewer only - no clear function**, since a log the operator can clear is one that gets cleared before it is read. UTILITY 7 -> 8 items, so About/Back/EXIT shifted to 5/6/7 ([C8] renumbering). Fixed: the log bytes were padding until Rev 85, so on existing units they read erased EEPROM - every counter showed **255**; now zeroed once, detected via `boot_count == 0xFFFF` |
@@ -1253,6 +1254,287 @@ bypass codes (2-7) and the event-log range.
 
 ---
 
+## Coding Rules
+
+Adapted from the NASA/JPL *Power of Ten* for this target: a PIC18F26K22 sitting
+at **93.8% flash and 70.8% RAM** (measured at HEAD, 2026-09-14), protecting a
+pump with no operator watching. Rules 1-7 are the general set. Rules 8-10 are the
+ones the general set assumes an operating system provides, and this board does
+not.
+
+Cite them in code as `[P1]`..`[P10]` — `[R1]`..`[R5]` are the design requirements
+in [Docs/ARCHITECTURE_MAP.md](Docs/ARCHITECTURE_MAP.md) and `[C1]`..`[C7]` the
+concurrency notes, and those numbers are already taken.
+
+**New and rewritten code meets these. Existing code is not retrofitted
+wholesale.** 17 of 131 functions are over 60 lines and 19 nest deeper than two;
+rewriting them at this flash figure buys churn and regression risk, not safety.
+Bring a function up to the rules when you are already changing it for another
+reason.
+
+### 1. Linear control flow — no more than two levels of nesting
+
+Measured from the function body. A `switch` counts as one level; its `case`
+bodies do not add another. Prefer a guard clause and an early `return` over an
+`if` wrapping the rest of the function.
+
+Deepest today: `isr_low` (encoder.c:101, depth 5), `menu_handle_button`
+(menu.c:2151, depth 5), `main` (main.c:2011, depth 5).
+
+### 2. Every loop has an explicit ceiling
+
+Never `while (SSPCON2bits.SEN);`. A bus that never releases must time out and
+report, not hang the pump protector. **`i2c.c` is the reference** — every spin on
+a peripheral bit carries a `uint16_t timeout` and returns an error when it
+expires. The ceiling is a named constant, stated where it can be checked against
+the clock, not a magic number buried in the loop.
+
+Counted loops over a fixed array are bounded by construction and satisfy the
+rule. "It can never exceed N" does not.
+
+### 3. Close what you open — including on the error path
+
+There are no files here. The resources that must be paired are:
+
+| Opened | Closed | Trap |
+| ------ | ------ | ---- |
+| `i2c_start()` / `i2c_restart()` | `i2c_stop()` | Every early return needs one or the bus is left owned. `rtc_write_register()` is the pattern to copy. |
+| `GIE = 0` critical section | restore the **previous** GIE | `GIE = 1` assumes interrupts were on when you arrived. True in the main loop, false in anything reachable from an ISR. |
+| EEPROM write sequence | poll for completion before the next write | An interrupted sequence corrupts the block, not just the byte. |
+
+### 4. One function, one job, one page (~60 lines)
+
+If the header comment needs the word "and", it is two functions. The 60 lines are
+a smell test, not a limit to game — splitting a 70-line function into two 35-line
+halves that are only ever called in sequence gains nothing.
+
+Longest today: `main` (931 lines), `menu_handle_button` (638), `tick_1hz` (365),
+`render_main_screen` (280), `rebuild_input_menu` (232). The Rev 1.1.3 `tick_1hz`
+extraction is the direction of travel.
+
+### 5. Assertions — compile-time by default, runtime only at boundaries
+
+**This is the rule that must be adapted rather than adopted.** Two runtime
+assertions in each of 131 functions will not fit in the remaining 6% of flash,
+and an assertion whose only action is to halt is the wrong behaviour in a device
+whose job is to keep watching a pump.
+
+- **Compile-time first, and it is free.** The existing idiom costs zero bytes and
+  fails the build rather than the field unit:
+
+  ```c
+  typedef char assert_input_config_is_128[(sizeof(input_config_t) == 128) ? 1 : -1];
+  ```
+
+  Use it for every structure that must match an EEPROM layout or a serial frame,
+  every table whose length must match an enum, and every calibration constant
+  with a known range (`ADC_20MA <= 1023`).
+
+- **Runtime checks only at trust boundaries** — where the value came from outside
+  the function's control: EEPROM reads, ADC-to-engineering conversion, an index
+  derived from a sensor type or menu selection, and anything crossing the serial
+  link. Inside a function whose caller already validated its inputs, a second
+  check is flash spent on nothing.
+
+- **A failed runtime check trips the relay and logs the fault.** De-energising is
+  the safe direction — the relay only *permits* a start, so opening it can never
+  start a pump. **Never `while(1);` and never a silent reset.** A unit that dies
+  quietly is the dangerous failure, because the pump keeps running unprotected
+  and the display stops saying so.
+
+- No assertion strings. A file ID and `__LINE__` into the event log; the text
+  lives in this repo, not in flash.
+
+### 6. Never swallow an error
+
+Every non-void return is consumed. `rtc.c` checks every `i2c_*` return; that is
+the standard. Where a return genuinely does not matter, say why in a comment — an
+unexplained ignored result is indistinguishable from a bug.
+
+An ISR has nowhere to report to, so it does not try. It sets a fault flag and the
+main loop acts on it. **No logging, no EEPROM, no `__delay_ms`, no blocking of any
+kind from inside an ISR.**
+
+### 7. Zero compiler warnings
+
+The build scripts carry `-Wall -Wextra -Wconversion -Wshadow -Wundef` as of
+2026-09-14. `-Wconversion` is the one that earns its place: on an 8-bit part an
+implicit narrowing is a silent wrong reading, not a style nit.
+
+> **Not met today — 24 warnings.** 11 `-Wimplicit-int-conversion` (mostly
+> `strlen()` assigned into a `uint8_t`), 7 `-Wunused-variable` (dead declarations
+> in menu.c and encoder.c), 3 `-Wnull-character` (see **P12**), and one each of
+> `-Wmissing-field-initializers`, `-Wbraced-scalar-init` (eeprom.c:154) and
+> `-Wmissing-braces`.
+>
+> **`-Werror` goes into the build scripts once those 24 are cleared.** Until then
+> this rule is a statement of intent, not a gate.
+
+Once it is a gate: a build that warns is a build that does not ship. There is no
+MMU and no stack guard here to catch what the compiler was trying to tell you.
+
+### 8. No recursion, direct or indirect
+
+The PIC18 has a **31-level hardware call stack**, and XC8 places locals on a static
+compiled stack. Recursion does not fail loudly here — it overwrites another
+function's locals. XC8 catches the direct case; a function-pointer dispatch table
+can hide the indirect case from it, so if such a table is introduced, the call
+graph becomes the reviewer's job.
+
+### 9. No dynamic allocation
+
+No `malloc`, `calloc`, `realloc` or `free`, ever — not even during init. All
+storage is static or automatic, every buffer a stated fixed size rather than a
+"big enough" one. This is already true; the rule exists so it stays true.
+
+### 10. ISR-shared data is `volatile` **and** read atomically
+
+`volatile` stops the compiler caching the variable. It does **not** make the access
+atomic, and on an 8-bit core nothing wider than one byte is atomic.
+
+Any multi-byte variable shared with an ISR — `encoder_count`, `button_hold_ms`,
+`encoder_ms_timer`, `buzzer_ms` — must be read inside a GIE guard, and so must any
+read-modify-write of even a single byte. Both existing cases do this correctly and
+are the pattern to copy: the `rtc_tick_count` snapshot-and-clear at main.c:2597 and
+the `encoder_count` read at main.c:2692.
+
+### Build budget is part of the review
+
+At **93.8%** flash, "it still compiles" is not the test. Any change that moves
+the program figure gets that figure recorded in the commit message, and the next
+feature of any size needs something removed first — see
+[OPEN_ITEMS.md](OPEN_ITEMS.md) for the dead code already queued, plus the 7 unused
+variables the warning output now names.
+
+> The **Last Known Build Size** figure in Build Notes sat at Rev 63's 89.9% while
+> the real number walked to 93.8%. That is the reason this is a rule and not a
+> footnote.
+
+---
+
+## Engineering Standards
+
+**P1-P10 govern how a function is written. This section governs what the product
+has to satisfy.** Nothing here is aspirational — each item is either already met,
+or carried as work in [OPEN_ITEMS.md](OPEN_ITEMS.md) under *Reliability hardening*.
+
+### Standards this product is measured against
+
+| Standard | What it covers | Where we stand |
+| -------- | -------------- | -------------- |
+| **IEC 60730-1 Annex H** | Software in automatic electrical controls. A pump protector is a **protective control**, so the Annex H **Class B** measures are the right checklist — see the table below. | Partly met |
+| **MISRA C:2012** | The industry norm for embedded C. XC8 PRO ships a MISRA checker (confirm against the licence); `cppcheck --addon=misra` is the free route. | Never run |
+| **NAMUR NE43** | 4-20mA loop fault signalling — distinguishing a real low reading from a broken loop. | **Met** — see *Loop Integrity (NAMUR NE43)* |
+| **AS/NZS CISPR 11**, **AS/NZS 61000-6-2** | RCM marking: EMC emissions and immunity. Test-house scope, but firmware carries the consequences — an immunity event presents as a wedged I2C bus or a wild ADC sample, and the firmware has to ride it out rather than latch up. | Hardware scope; the firmware side is the watchdog and the bus timeouts |
+
+We do **not** claim a SIL rating, and IEC 61508 is out of scope. If a customer
+ever asks for one, that is a programme of work, not a patch.
+
+> Treat the Class B table below as a working checklist, not a compliance
+> statement. Certification is read against the standard's own text, not against
+> this file.
+
+### IEC 60730 Class B measures — current position
+
+| Measure | Status |
+| ------- | ------ |
+| **Watchdog, independent time base** | **Met.** `WDTEN = ON` in [config.h](include/config.h) — hardware-enabled, not `SWON`, so no code path can disable it. ~2.05 s at `WDTPS = 512`. |
+| **Brown-out detection** | **Met.** `BOREN = SBORDIS`, `BORV = 285` (part maximum). |
+| **Stack overflow** | **Met.** `STVREN = ON` — overflow resets rather than corrupting. |
+| **Clock** | **Largely met.** The RTC 1 Hz is cross-checked against Timer0 over a 10 s window, and the two are independent sources (crystal RTC vs HFINTOSC), so a single-clock failure is caught either way round. |
+| **External communication** | **Partly met.** Every I2C wait is timeout-bounded. The display link deliberately has no acknowledgement or CRC — the reasoning is recorded under *No acknowledgement — deliberate* and stands. |
+| **Invariable memory (flash)** | **Not implemented.** No CRC over program flash. This is the largest single gap: a partially-programmed or bit-rotted unit runs whatever it now contains, and the watchdog only catches it if it happens to hang. |
+| **Variable memory (RAM)** | **Not implemented.** No RAM test at boot. |
+| **CPU registers / program counter** | **Not implemented** beyond `STVREN`. |
+| **Reset cause recorded** | **Partly met.** `RCON` is captured at boot into `rcon_at_boot` and decoded to the debug UART — but it is **not persisted**. Units ship sealed, so nobody sees that UART. A unit browning out twice a day for a month currently says nothing about it. |
+
+The last four are the hardening list. Ranked by what they actually buy on a
+sealed, unattended, field-installed unit: **persist the reset cause first** (it
+costs a handful of bytes and turns every return unit into evidence), then the
+**flash CRC**, then RAM and CPU tests.
+
+### 11. No unbounded string writes  `[P11]`
+
+40 `sprintf` calls, 0 `snprintf`, writing into `char[21]` buffers for a 4x20
+display. `snprintf` **is** available in XC8 v3.00 (`pic/include/c99/stdio.h`).
+
+New code uses `snprintf(buf, sizeof buf, ...)` and `strncpy` with an explicit
+terminator. No `strcpy`, no `strcat`, no bare `sprintf`.
+
+> Converting the existing 40 is a measured change, not a free one — at 93.8%
+> flash, check the memory summary before and after and convert the paths that
+> format variable-length data (sensor names, units, user-entered text) first.
+> Fixed-width numeric formats into a known-size buffer can wait.
+
+### 12. Sources are plain ASCII with no control characters  `[P12]`
+
+[menu.c](src/menu.c) currently contains **3 literal NUL bytes**, at lines 1107,
+1187 and 1251, where `'\0'` was intended and a real zero byte got typed instead.
+
+This is not cosmetic. Git and grep classify the file as **binary**: `grep sprintf
+src/menu.c` answers `Binary file src/menu.c matches` and nothing else, and diffs
+on the largest file in the project are unreadable. Every search you run across
+this codebase is silently skipping 2799 lines.
+
+### 13. Stored configuration is versioned and checked per block  `[P13]`
+
+Today one additive sum covers the whole config region, so **any** single corrupt
+byte resets **everything** — all three inputs and the system settings — to factory
+defaults, when only one 128-byte block was bad. An additive sum also misses byte
+transpositions entirely.
+
+The target: **CRC-16 per 128-byte block, plus a layout version byte**. A bad block
+is then defaulted alone, and a firmware update with a changed layout can migrate
+the old one rather than wipe a commissioned site's settings.
+
+Any change to a stored structure gets a compile-time size assertion (**P5**) and a
+layout version bump in the same commit.
+
+### 14. Logic that can be tested off-target, is  `[P14]`
+
+The bypass state machine, the ADC-to-engineering conversion, the NAMUR band
+classification and shortest-timer-wins (**R1**) are pure functions of their
+inputs. Compile them with gcc on the PC and test them exhaustively — every sensor
+type, every boundary, every simultaneous-fault ordering.
+
+This costs **zero flash** and finds the class of bug that hardware testing finds
+only by luck. [Docs/TEST_PLAN.md](Docs/TEST_PLAN.md) is manual and needs a board,
+a pump and a person; that is the right tool for the I/O and the wrong tool for
+proving R1 holds for all 6 sensor types in both directions.
+
+Practically: the extraction of `control.c` already planned in
+[Docs/ARCHITECTURE_MAP.md](Docs/ARCHITECTURE_MAP.md) step 6 is what makes this
+possible — a module with no register access is a module a PC can run.
+
+### 15. Static analysis runs before a release build  `[P15]`
+
+`cppcheck --enable=all --addon=misra` over `src/` and `include/`, and XC8's own
+MISRA checker if the licence covers it. Findings are triaged and either fixed or
+recorded with a reason — an un-triaged analyser report is the same as not running
+it.
+
+### 16. Every shipped build is a tag with its artefacts  `[P16]`
+
+The only tag in this repository is `pre-refactor-restore`. A field failure that
+cannot be tied back to exact source is a failure that cannot be fixed.
+
+Each release: a git tag matching the version string, and the `.hex`, the `.map`
+and the build log archived against it. The version must be readable from the unit
+itself — it already is, over the ICSP-header serial, which for a sealed unit with
+a dead display is the only channel there is.
+
+Read the **peak stack depth** out of that `.map` at the same time and record it
+against the tag: the PIC18 has 31 hardware levels and `STVREN` turns an overflow
+into a reset, so the trend across releases is the early warning.
+
+### 17. The display board is held to the same rules  `[P17]`
+
+[display/](display/) has its own CLAUDE.md and its own `build.bat` carrying no
+warning flags. It drives the only thing an operator ever sees. Same rules, same
+flags, same gate.
+
+---
+
 ## Session Checklist
 
 ### Starting a Session
@@ -1263,7 +1545,8 @@ bypass codes (2-7) and the event-log range.
 
 ### Ending a Session
 
-1. Verify main board compiles
+1. Verify main board compiles with **no new warnings** (**P7**) and record the
+   program/data percentages from the memory summary
 2. Bump MAJOR / MINOR / PATCH only if this session changed what they mean —
    see **Versioning Scheme**. Most sessions change nothing.
 3. Update changelog in this file
@@ -1280,16 +1563,22 @@ bypass codes (2-7) and the event-log range.
 When running the XC8 compiler from Claude Code, **use PowerShell, not cmd.exe**. The `cmd /c` approach produces no stdout/stderr output, making it impossible to see compilation errors or warnings. Use:
 
 ```powershell
-powershell.exe -Command "cd 'c:\Users\PeeWee\Documents\engineering_repo\Irrisys_Controller'; & 'C:\Program Files\Microchip\xc8\v3.00\bin\xc8-cc.exe' -mcpu=18F26K22 src\main.c src\encoder.c src\menu.c src\eeprom.c src\lcd.c src\i2c.c src\rtc.c src\pca9535.c -o src\main.hex -I include 2>&1; Write-Host EXIT_CODE:$LASTEXITCODE"
+powershell.exe -Command "cd 'c:\Users\PeeWee\Documents\engineering_repo\Irrisys_Controller'; & 'C:\Program Files\Microchip\xc8\v3.00\bin\xc8-cc.exe' -mcpu=18F26K22 -Wall -Wextra -Wconversion -Wshadow -Wundef src\main.c src\encoder.c src\menu.c src\eeprom.c src\lcd.c src\i2c.c src\rtc.c -o src\main.hex -I include 2>&1; Write-Host EXIT_CODE:$LASTEXITCODE"
 ```
 
 Do **not** use `cmd /c build.bat` or `cmd /c "..."` -- output is silently lost.
 
 ### Source Files Compiled
 
+Seven files. **`pca9535.c` went with the PCA9535 in Rev 74** — the command above
+still listed it until 2026-09-14, which made the documented build fail outright
+with `no such file or directory`. Stale `.pre`/`.p1`/`.d` artifacts for it, and
+for `ad7994` and `eventlog`, are still in `src/` and are listed for deletion in
+[OPEN_ITEMS.md](OPEN_ITEMS.md).
+
 ```
 src\main.c src\encoder.c src\menu.c src\eeprom.c src\lcd.c
-src\i2c.c src\rtc.c src\pca9535.c
+src\i2c.c src\rtc.c
 ```
 
 ### Programming the board
@@ -1322,7 +1611,12 @@ The **PICkit 3 cannot be used here**: MPLAB X v6.30's device packs list only
 ICD3/4/5 for PIC18F-K, v6.20 is a partial install with no IPE, and the
 standalone `PK3CMD.exe` on this machine has no device file.
 
-### Last Known Build Size (Ver 3 Rev 63)
+### Last Known Build Size
+
+**2026-09-14, at HEAD (`a5ac860`):** Program **93.8%** (61487 of 65536 bytes),
+Data **70.8%** (2757 of 3896), EEPROM 0%, Config bits 57.1%.
+
+Earlier figure, kept for the trend — **Ver 3 Rev 63:**
 
 - Program: 89.9%
 - Data: 73.7%

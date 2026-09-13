@@ -4,7 +4,7 @@ Running list of things to fix or validate before release. Worked through one at
 a time; move an item to **Done** with the revision it landed in, or to
 **Decided** if the answer was "leave it".
 
-Last updated: 2026-09-01 · firmware PG-Ver_B-1.1.3 (post tick_1hz extraction)
+Last updated: 2026-09-14 · firmware PG-Ver_B-1.1.3 (post tick_1hz extraction)
 
 ---
 
@@ -24,8 +24,70 @@ These are written and building, but unproven on a board. Highest risk first.
       That document also records one **unexplained** bench result: a first
       board never showed 1 Hz despite correct registers. Probe contact is
       the likely cause but was not proven.
+- [ ] **Debug serial silence - check the PORT before the firmware.** A port
+      scan on 2026-09-03 found only COM2 (a DSO) and COM5 (the PICkit VCOM).
+      **COM4 - the port the terminal logs were using - does not exist.** That
+      alone accounts for every symptom, and `uart_init()` runs before the
+      banner with the banner code intact. Rule the port out first.
 - [ ] **Watch Dog against a real receiver.** Confirm the pulse width the radio
       receiver actually produces is caught reliably by the 1 ms ISR sampling.
+---
+
+## Reliability hardening
+
+Opened 2026-09-14 from the standards review in CLAUDE.md (**Engineering
+Standards** / IEC 60730 Class B). Ordered by what each actually buys on a sealed,
+unattended, field unit — not by how interesting it is.
+
+- [ ] **Persist the reset cause.** `RCON` is captured at boot into `rcon_at_boot`
+      and decoded to the debug UART ([main.c:2111](src/main.c#L2111)) — and that
+      UART goes into a connector nobody opens. Write the decoded cause plus a
+      count into the fault log instead. **Cheapest item here and the one that
+      changes the most:** it turns "customer says it sometimes restarts" into a
+      brown-out tally with dates. Do this before any of the self-tests below.
+- [ ] **Clear the 24 compiler warnings, then add `-Werror`.** 11 implicit
+      narrowing conversions, 7 unused variables, 3 NUL-byte literals, 3 misc.
+      Until `-Werror` is in the build scripts, **P7** is intent rather than a
+      gate. The 7 unused variables also give back flash at 93.8%.
+- [ ] **Fix the 3 literal NUL bytes in menu.c** (lines 1107, 1187, 1251 — `'\0'`
+      was meant). Git and grep treat the file as binary today, so every search
+      across this repository silently skips the largest source file in it. See
+      **P12**.
+- [ ] **CRC over program flash, verified at boot.** IEC 60730 Class B
+      *invariable memory*, and the largest self-test gap. A partially programmed
+      or bit-rotted unit currently runs whatever it contains; the watchdog only
+      catches it if it happens to hang. Build step computes the CRC and patches
+      it into a fixed address; boot recomputes and refuses to leave safe state on
+      mismatch. Costs flash we do not have — likely lands with, or after, the
+      dead-code removal already listed under Housekeeping.
+- [ ] **Per-block CRC-16 on the EEPROM config, plus a layout version byte.** One
+      additive sum covers everything today, so a single corrupt byte resets all
+      three inputs *and* the system settings to factory defaults — wiping a
+      commissioned site over one bad byte. Per-block means one block defaults
+      alone; the version byte lets a firmware update migrate a changed layout
+      instead of wiping it. See **P13**.
+- [ ] **Host-side unit tests for the pure logic** — bypass FSM, ADC-to-
+      engineering conversion, NAMUR banding, shortest-timer-wins (**R1**).
+      Zero flash cost, and it proves R1 across all 6 sensor types and both
+      directions, which [TEST_PLAN.md](TEST_PLAN.md) can only sample by hand.
+      Gated on the `control.c` extraction (ARCHITECTURE_MAP step 6) — a module
+      with no register access is a module a PC can run. See **P14**.
+- [ ] **Run `cppcheck --enable=all --addon=misra` and triage it.** Never been
+      run. Every finding is either fixed or recorded with a reason. See **P15**.
+- [ ] **Convert `sprintf` to `snprintf`** on the paths that format
+      variable-length data (sensor names, units, user text) into `char[21]`.
+      40 `sprintf`, 0 `snprintf`; `snprintf` is available in XC8 v3.00. Measure
+      the memory summary before and after — this is not free at 93.8%. See
+      **P11**.
+- [ ] **RAM and CPU-register self-tests at boot.** Class B *variable memory* and
+      *CPU registers*. Lowest value of the set for this product and the most
+      flash-hungry — listed for completeness, not queued.
+- [ ] **Tag releases and archive their artefacts.** Only tag in the repo is
+      `pre-refactor-restore`. Tag, archive `.hex` + `.map` + build log, and
+      record the peak stack depth from the map against each. See **P16**.
+- [ ] **Apply the warning flags and the rules to the display board.**
+      `display/build.bat` carries none. See **P17**.
+
 ---
 
 ## Decisions needed
@@ -33,6 +95,18 @@ These are written and building, but unproven on a board. Highest risk first.
 ---
 
 ## Decided
+
+- [x] **Serial debug: use a USB-TTL adaptor, do not build hardware** (2026-09-03).
+      The PICkit 5 DOES provide a Virtual COM Port - it enumerates as **COM5**
+      (`VID_04D8 PID_9036 MI_01`) - but for PIC targets the VCOM lives on SIL
+      pins **7 (target TX) and 8 (target RX)**, while EUSART2 is on RB6/RB7 which
+      ARE PGC/PGD on pins 5/4. Using it therefore needs 7->5 and 8->4, and pin 8
+      is the VCOM transmitter idling HIGH: hard-wired to PGD it would fight the
+      PICkit's own programming driver. A DPDT bench adaptor would solve it, but a
+      TTL adaptor on a 3-pin header costs nothing and works with any board.
+      Worth checking once: if the PICkit tri-states its VCOM TX with no port
+      open, hard-wiring works and none of this matters.
+
 
 - [x] **MAX232 is DNP in production** (2026-09-03). Debug serial is a
       development and servicing channel, not a field one. Servicing uses a TTL
