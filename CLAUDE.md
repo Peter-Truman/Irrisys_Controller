@@ -3,11 +3,11 @@
 ## Project Overview
 
 **Product:** IRRISYS Irrigation Pump Protection System
-**Current Firmware:** Ver 3 Rev 93
+**Current Firmware:** PG-Ver_B-1.1.3 - **release candidate, pending hardware test** (see [OPEN_ITEMS.md](OPEN_ITEMS.md))
 
 **Hardware:**
-- Display board: IrrisysPG_Ver_B_Display_Rev_2
-- Main board: IrrisysPG_MainBrd_Ver_B_Rev_2
+- Display board: IrrisysPG_Display_Ver_B_Rev_3
+- Main board: IrrisysPG_MainBrd_Ver_B_Rev_3
 
 **Repository:** Firmware only (GitHub) - Two-board system
 
@@ -46,6 +46,7 @@ Communication: Main -> Display via serial (19200 baud, 8N1)
 | 2026-08-21 | Main    | Ver 3 Rev 2 | Versioning scheme -> `Ver N Rev N`; LCD cleared at top of `main()`; splash is "Irrisys PumpGuard" / version on lines 2-3; Pressure defaults corrected (20mA=362, SHPBP=1s, Rly SLPBP=Pulse); factory defaults now derived from `sensor_type_defaults[]` |
 | 2026-08-21 | Main    | Ver 3 Rev 4 | Main screen: input line flashes while a bypass timer counts, stopping when the value is OK |
 | 2026-08-21 | Main    | Ver 3 Rev 5 | Main screen: disabled inputs show "Not Used" |
+| 2026-12-17 | Both    | PG-Ver_B-1.1.3 (no change) | **First Rev 3 boards flashed - release candidate.** One main board and one display board, both blank beforehand, programmed and verified with the PICkit 5 supplying **3.3V**. No firmware change, so no version bump. Not yet run or tested. Bare-board procedure added under *Programming the board*; hex hashes and the test gate are in [OPEN_ITEMS.md](OPEN_ITEMS.md) |
 | 2026-09-14 | Main    | (docs/build) | **Coding Rules P1-P10 and Engineering Standards P11-P17 added; build scripts gain warning flags.** NASA/JPL *Power of Ten* adapted to this target - two rules changed on their merits (runtime assertions do not fit at 93.8% flash, and halting is the wrong failure mode for a pump protector; long-function and nesting limits apply to new code, not as a retrofit) and three added that bare metal needs and the original list omits (no recursion, no dynamic allocation, atomic access to ISR-shared data). Standards section measures the product against **IEC 60730-1 Annex H Class B**, MISRA C:2012 and NAMUR NE43. `-Wall -Wextra -Wconversion -Wshadow -Wundef` added to all three build scripts; **24 warnings outstanding, so `-Werror` is not in yet**. Documented build command was broken - it still listed `src\pca9535.c`, removed with the PCA9535 in Rev 74. **Build size figure was stale: the real number is 93.8% program / 70.8% data, not Rev 63's 89.9%.** No firmware change, so no version bump. |
 | 2026-09-03 | Main    | **PG-Ver_B-1.1.3** | **Clock Enable moved to where it is used, plus the versioning scheme.** `clock_enabled` already existed but only in SETUP > Clock, two menus from where Run Time is entered - a farmer who set 1 hour had no way to turn the timer off from the menu he was in, and setting the time to 0 means something else. `Enable` is now the first item of OPTIONS > Clock. Three follow-on faults, all from menu 5 never having had an option field before: the HH:MM editor drew at a hardcoded LCD row (two flashing `Run Time` lines once Enable sat above it - the row now follows the cursor and the label comes from the template); the option-confirm branch listed menus 1 and 3 only, so Enable never wrote its byte; and OPTIONS hid the Clock item when disabled, making it a **one-way door**. Also: dead count-up branch removed (`run_timer_secs++` fed nothing - the display is gated on `clock_enabled`), and two **clamp-after-narrow** bugs fixed where a uint16 was assigned to a uint8 before its range check, so the clamp inspected the already-truncated value |
 | 2026-09-02 | Main    | Ver 3 Rev 90-93 | **A bypass timer is a delay, never an off switch.** The fault test was gated on "setpoint non-zero OR either timer non-zero", giving `0` a second, hidden meaning: an operator setting both timers of a direction to 0 - reasonable if he wants an instant trip - silently DISABLED that direction wherever the setpoint was also 0. Both directions are now always evaluated (Rev 91). Also fixed the **attribution**: a zero primary skipped straight to BP_NORMAL, so a fault already present at pump start was reported as SECONDARY, i.e. as a running excursion. Every direction now starts in BP_PRIMARY - a zero primary is a zero-length window, not the absence of one - so a startup fault reports `PHPBP` (Rev 92). Verified on hardware both ways. Defaults revised: Pressure high pair **0/0** (over-pressure has no reason to be tolerated; a user who wants to ride out a spike changes it deliberately), Temperature SHTBP 30, Flow Meter high SP **85** with PHFBP 10 / SHFBP 2, Flow Switch 10/5, Other 4-20 high SP 85 with every timer 1. The 85s are **forcing functions**, not trip points: with no idea what meter is fitted, a default that provokes a stop makes the installer confront the setting rather than leave an input silently unmonitored |
@@ -1594,6 +1595,31 @@ at `C:\Program Files\Microchip\MPLABX\v6.30\mplab_platform\mplab_ipe\ipecmd.exe`
 `-M` program, `-OL` release from reset, no `-W` (the board is self-powered).
 MPLAB IPE must be closed — it and `ipecmd` cannot both own the PICkit, so the
 script closes it first.
+
+#### Bare boards: power from the PICkit at 3.3V
+
+For a board with no other supply, add `-W3.3`. Used on the first Rev 3 boards,
+2026-12-17:
+
+```
+ipecmd.exe -P18F26K22 -TPPK5 -C -W3.3                               (blank check)
+ipecmd.exe -P18F26K22 -TPPK5 -F"src\main.hex" -M -W3.3              (program)
+ipecmd.exe -P18F26K22 -TPPK5 -F"src\main.hex" -Y -W3.3              (verify)
+```
+
+For the display board use `-P18F14K22` and `display\src\display.hex`.
+
+- **Never put 5V on the display board's programming header (Con1).** Con1 pin 5 is
+  the 5V rail, but the PIC runs from the 3.3V regulator behind it, and PGC/PGD go
+  straight to the PIC - the TXS0102 level shifter covers only the serial link. The
+  PICkit takes its signal level from the header voltage, so at 5V it would drive
+  5V into a 3.3V PIC, over the pin limit of about VDD + 0.3V. The same applies if
+  the display is powered from the main board: disconnect it before programming.
+  (Derived from the Rev 3 netlist, not measured.)
+- **Leave out `-OL` on a bare main board.** The firmware normally energises the
+  relay, and the PICkit would have to supply the coil.
+- **Blank-check first.** Other projects here use the PIC18F26K22 too, so a matching
+  device ID does not prove the right board is connected.
 
 > **The MELabs U2 (`build.bat`) is faulty — do not use it.** Diagnosed
 > 2026-08-27: **Vpp collapses to 7V** against the 8-9V the K22 requires, with a

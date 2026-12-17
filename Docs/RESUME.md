@@ -1,5 +1,12 @@
 # RESUME HERE — Irrisys Firmware Refactor
 
+> **Update 2026-12-17: the new hardware has arrived.** One Rev 3 main board and one
+> Rev 3 display board are flashed with PG-Ver_B-1.1.3 and verified, but not yet
+> powered up or tested. This is the intended release version if testing passes.
+> **Start with the release candidate checklist in
+> [../OPEN_ITEMS.md](../OPEN_ITEMS.md)**, then section B below. The notes that
+> follow were written on 2026-09-14, before the boards arrived.
+
 **Suspended:** 2026-09-14 — **project closed pending new hardware.**
 **Branch:** `refactor/control-core` — pushed, working tree clean, local == remote
 **Hard restore point:** tag `pre-refactor-restore` (pushed to GitHub)

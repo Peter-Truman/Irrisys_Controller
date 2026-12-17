@@ -4,7 +4,35 @@ Running list of things to fix or validate before release. Worked through one at
 a time; move an item to **Done** with the revision it landed in, or to
 **Decided** if the answer was "leave it".
 
-Last updated: 2026-09-14 · firmware PG-Ver_B-1.1.3 (post tick_1hz extraction)
+Last updated: 2026-12-17 · firmware PG-Ver_B-1.1.3 (release candidate on Rev 3 boards)
+
+---
+
+## Release candidate - PG-Ver_B-1.1.3
+
+Intended as the release version **once it passes testing**. Not tagged yet.
+
+Flashed 2026-12-17 to one blank Rev 3 main board and one blank Rev 3 display
+board; program and verify passed on both. (The PICkit dropped its USB connection
+once at the start of the display verify, reconnected, and the verify passed.)
+Neither board has run its firmware yet.
+
+| Board | PIC | File | Built | SHA-256 |
+| ----- | --- | ---- | ----- | ------- |
+| Main | 18F26K22 | `src/main.hex` | 2026-09-14 | `b9c6df14e1f7b85ccac7895a60828cd914f110b239bbcd8d65d4d66e41f63103` |
+| Display | 18F14K22 | `display/src/display.hex` | 2026-02-11 | `bb7b561d75b0f12d4edac0dc40a9ef666f14e1d02430105fd959b82fee9fcefb` |
+
+Hex files are not in git. Copies of these two are kept locally in
+`release/PG-Ver_B-1.1.3-rc/`.
+
+- [ ] Display shows the splash and main screen on Rev 3
+- [ ] RV-3028 detected, 1 Hz tick running, no `RTC Fail` (see the next section)
+- [ ] 4-20mA inputs read correctly on Rev 3
+- [ ] Relay, run input, encoder, button, buzzer and LEDs work
+- [ ] Remaining [TEST_PLAN](Docs/TEST_PLAN.md) sections, from section 6 (Timing)
+- [ ] Decide which unfinished "before release" items below must be done first.
+      Any code change means a new build, and the tests apply to that build
+- [ ] Then tag the release and archive its artefacts (**P16**)
 
 ---
 
@@ -16,6 +44,8 @@ These are written and building, but unproven on a board. Highest risk first.
       bench-proven sequence in Docs/RV3028_CLKOUT.md, but this board has a
       DS3231, so the branch is unreachable here and untested end to end.
       Test on Rev 2 bring-up, or by putting one RV-3028 on this bus.
+      **2026-12-17:** a Rev 3 main board is flashed and ready for this test. Its
+      netlist shows the RV-3028 pinout, with CLKOUT going to RB0/INT0.
       Also confirm the reasoned-but-unobserved claim in that document: an
       unconfigured RV-3028 feeds **32.768 kHz** into INT0, which shares the
       single non-prioritised ISR with the 1 ms Timer0 poll - about one

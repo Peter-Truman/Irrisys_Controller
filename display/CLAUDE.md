@@ -3,10 +3,10 @@
 ## Project Overview
 
 **Product:** IRRISYS Irrigation Pump Protection System - Display Controller
-**Hardware:** Display Board Ver_1 Rev_1
+**Hardware:** IrrisysPG_Display_Ver_B_Rev_3
 **MCU:** PIC18F14K22-I/SS @ 8MHz internal oscillator
 **Repository:** Firmware only (GitHub)
-**Companion:** IrrisysPG_MainBrd_Ver_B_Rev_1 (main controller)
+**Companion:** IrrisysPG_MainBrd_Ver_B_Rev_3 (main controller)
 
 ---
 
@@ -40,6 +40,15 @@
 | RC5 | Contrast | Output | PWM |
 | RC6 | LCD E | Output | Enable strobe |
 | RC7 | LCD RS | Output | Register Select |
+
+---
+
+## Programming
+
+**Power the board from the PICkit at 3.3V, never 5V, with the main board
+disconnected.** The header's supply pin is the 5V rail but the PIC runs at 3.3V,
+and PGC/PGD are not level shifted. Commands and reasoning are in
+[../CLAUDE.md](../CLAUDE.md) under *Programming the board*.
 
 ---
 
